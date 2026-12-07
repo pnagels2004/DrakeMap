@@ -23,7 +23,8 @@ The SVG is parsed into blocks (systems), arrows (connections) and diagram boxes
   * Rubber-band on empty space / Shift-click -> multi-select.
   * Ctrl+G / Ctrl+Shift+G -> group / ungroup the selection (groups move as one;
                           double-click a group label to rename it).
-  * Ctrl+drag (or right/middle-drag) pans, wheel zooms, F fits, Ctrl+F searches blocks.
+  * Ctrl+drag (or right/middle-drag) or the arrow keys pan, wheel or Ctrl+Up/Down zooms,
+    F fits, Ctrl+F searches blocks.
   * Ctrl+S saves the layout (positions, groups, folded diagrams) next to the SVG;
     it is reloaded automatically next time.
   * Auto-reload        -> when the SVG file is rewritten (e.g. by your own script) the
@@ -1376,7 +1377,7 @@ class DiagramScene(QtWidgets.QGraphicsScene):
         if not sel:
             return (
                 "Click a block to highlight its connections  ·  drag to move  ·  [-]/[+] fold diagrams  ·  "
-                "Ctrl+G group  ·  Ctrl+drag / right-drag pan  ·  wheel zoom"
+                "Ctrl+G group  ·  Ctrl+drag / right-drag / arrows pan  ·  wheel / Ctrl+↑↓ zoom"
             )
         live = [e for e in self.edges if not e.hidden]
         n_out = {e for e in live if e.vsrc in sel and e.vdst not in sel}
@@ -1953,11 +1954,26 @@ class DiagramView(QtWidgets.QGraphicsView):
         f = min(max(f, 0.02 / cur), 4.0 / cur)
         self.scale(f, f)
 
+    KEY_ZOOM = 1.25  # zoom factor per Ctrl+Up / Ctrl+Down press
+
+    def zoom_step(self, f: float):
+        """Zoom by `f` around the centre of the view (keyboard zoom), within the wheel's limits."""
+        self.stop_anim()
+        cur = self.transform().m11()
+        f = min(max(f, 0.02 / cur), 4.0 / cur)
+        center = self.mapToScene(self.viewport().rect().center())
+        self._apply_view(cur * f, center)
+
     def keyPressEvent(self, e):
+        ctrl = bool(e.modifiers() & Qt.KeyboardModifier.ControlModifier)
         if e.key() == Qt.Key.Key_Escape and self.scene():
             self.scene().set_selection(set())
+        elif ctrl and e.key() == Qt.Key.Key_Up:
+            self.zoom_step(self.KEY_ZOOM)
+        elif ctrl and e.key() == Qt.Key.Key_Down:
+            self.zoom_step(1.0 / self.KEY_ZOOM)
         else:
-            super().keyPressEvent(e)
+            super().keyPressEvent(e)  # plain arrows scroll (pan) the view
 
 
 # =============================================================================
@@ -2705,7 +2721,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 "<b>Drag on empty space</b> – rubber-band select; <b>Shift+click</b> adds<br>"
                 "<b>Alt+click</b> – select one block, ignoring its group<br>"
                 "<b>Ctrl+G / Ctrl+Shift+G</b> – group / ungroup selection (double-click label to rename)<br>"
-                "<b>Ctrl+drag</b> (or right/middle drag) – pan, <b>wheel</b> – zoom, <b>F</b> – fit<br>"
+                "<b>Ctrl+drag</b> (or right/middle drag) – pan, <b>arrow keys</b> – pan, <b>wheel</b> or <b>Ctrl+↑ / Ctrl+↓</b> – zoom, <b>F</b> – fit<br>"
                 "<b>Ctrl+F</b> – search blocks (unfolds diagrams hiding a match), <b>D</b> – toggle dimming<br>"
                 "<b>Ctrl+S</b> – save layout next to the SVG (auto-loaded next time)<br>"
                 "<b>Ctrl+E</b> – export PNG / SVG<br>"

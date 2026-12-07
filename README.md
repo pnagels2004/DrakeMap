@@ -100,7 +100,9 @@ Other options: `--layout FILE`, `--theme dark|light`, `--scale N`, `--values FIL
 | `D`                           | Toggle dimming of unrelated items    |
 | `F`                           | Fit to window                        |
 | Ctrl + drag, right/middle drag | Pan                                 |
+| Arrow keys                    | Pan                                  |
 | Wheel                         | Zoom                                 |
+| `Ctrl+↑` / `Ctrl+↓`           | Zoom in / zoom out                   |
 | `Ctrl+O`                      | Open an SVG                          |
 | `Ctrl+S`                      | Save layout                          |
 | `Ctrl+E`                      | Export PNG / SVG                     |
