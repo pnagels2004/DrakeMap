@@ -13,6 +13,8 @@ The SVG is parsed into blocks (systems), arrows (connections) and diagram boxes
                           (orange = outgoing, blue = incoming, green = between
                           two selected blocks). The connected port rows light up
                           too and everything unrelated is dimmed.
+  * Click a highlighted port row or arrow -> focus that one connection; the other
+                          highlighted connections fade. Click it again or Esc to undo.
   * Drag a block       -> move it; arrows follow, diagram boxes resize to fit.
   * Drag a diagram box title/border -> moves the whole sub-diagram.
   * Fold / unfold      -> click the [-] button in a sub-diagram's title bar (or
@@ -129,6 +131,7 @@ class Theme:
             )
             self.fold_btn_stroke = "#6272a4"
             self.dim_edge, self.dim_block = 0.16, 0.35
+            self.fade_edge, self.fade_block, self.fade_port_alpha = 0.30, 0.6, 35
         else:
             self.bg = "#fcfcfd"
             self.cluster_border, self.port_fill, self.port_border = (
@@ -153,6 +156,7 @@ class Theme:
             )
             self.fold_btn_stroke = "#6b7280"
             self.dim_edge, self.dim_block = 0.12, 0.4
+            self.fade_edge, self.fade_block, self.fade_port_alpha = 0.28, 0.65, 30
 
     def cluster_fill(self, depth: int) -> QColor:
         if self.dark:
@@ -492,6 +496,7 @@ class BlockItem(QGraphicsItem):
         self.edges: list[EdgeItem] = []
         self.state = "normal"  # normal | selected | neighbor
         self.hot: dict[int, QColor] = {}
+        self.focus_cells: dict[int, QColor] = {}  # port rows of the focused connection(s)
         self.label = data.key
 
         o = self.origin
@@ -576,6 +581,12 @@ class BlockItem(QGraphicsItem):
             else min(row, key=lambda i: self.cells[i].left())
         )
 
+    def cell_at(self, scene_pt: QPointF):
+        """Index of the port row under `scene_pt` (or None)."""
+        loc = scene_pt - self.pos()
+        hits = [i for i, c in enumerate(self.cells) if c.contains(loc)]
+        return min(hits, key=lambda i: self.cells[i].width()) if hits else None
+
     def cell_text(self, idx):
         if idx is None:
             return ""
@@ -615,6 +626,11 @@ class BlockItem(QGraphicsItem):
             for pts, col in self.lines:
                 p.setPen(QPen(QColor(T.line), 1))
                 p.drawPolyline(QPolygonF(pts))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            for i, col in self.focus_cells.items():  # outline the focused port rows
+                if i < len(self.cells):
+                    p.setPen(QPen(col, 3.0))
+                    p.drawRect(self.cells[i].adjusted(1.5, 1.5, -1.5, -1.5))
             p.restore()
             p.setPen(QPen(self.border, 1.4))
             p.setBrush(Qt.BrushStyle.NoBrush)
@@ -758,7 +774,7 @@ class EdgeItem(QtWidgets.QGraphicsPathItem):
         self.src_cell = src.port_cell(pts[0], data.src_port)
         end_ref = data.tip if data.tip is not None else pts[-1]
         self.dst_cell = dst.port_cell(end_ref, data.dst_port)
-        self.style = None
+        self.style, self.faded = None, False
         self.hidden = False
         self.bind(src, self.src_cell, dst, self.dst_cell)
         self.set_style(None)
@@ -823,6 +839,10 @@ class EdgeItem(QtWidgets.QGraphicsPathItem):
         self.setPath(path)
         self.arrow.setPolygon(QPolygonF(arrow))
 
+    @property
+    def is_hot(self) -> bool:
+        return not self.hidden and self.style in T.kind_color
+
     def boundingRect(self):
         return self.shape().boundingRect()
 
@@ -837,10 +857,13 @@ class EdgeItem(QtWidgets.QGraphicsPathItem):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(self.path())
 
-    def set_style(self, kind):
-        """kind: None | 'in' | 'out' | 'both' | 'dim'"""
-        self.style = kind
-        if kind in T.kind_color:
+    def set_style(self, kind, faded=False):
+        """kind: None | 'in' | 'out' | 'both' | 'dim'.  faded: highlighted, but another
+        connection has the focus (it was picked by clicking its port or its arrow)."""
+        self.style, self.faded = kind, faded
+        if kind in T.kind_color and faded:
+            col, w, z, op = QColor(T.kind_color[kind]), 2.4, Z_EDGE_HOT - 0.5, T.fade_edge
+        elif kind in T.kind_color:
             col, w, z, op = QColor(T.kind_color[kind]), 3.4, Z_EDGE_HOT, 1.0
         elif kind == "dim":
             col, w, z, op = self.base_color, 1.3, Z_EDGE, T.dim_edge
@@ -858,7 +881,7 @@ class EdgeItem(QtWidgets.QGraphicsPathItem):
 
     def restyle(self):
         self.base_color = T.edge_color(self.data.color)
-        self.set_style(self.style)
+        self.set_style(self.style, self.faded)
 
 
 class ClusterItem(QGraphicsItem):
@@ -1041,6 +1064,7 @@ class DiagramScene(QtWidgets.QGraphicsScene):
         self.clusters: list[ClusterItem] = []
         self.groups: list[Group] = []
         self.selection: set[BlockItem] = set()
+        self.focus: set[EdgeItem] = set()  # connection(s) picked among the highlighted ones
         self.dim_unrelated = True
         self.dirty = False
         self.on_selection = lambda: None
@@ -1336,37 +1360,75 @@ class DiagramScene(QtWidgets.QGraphicsScene):
 
     def set_selection(self, blocks):
         self.selection = set(blocks)
+        self.focus = set()
         self.refresh_highlight()
         self.on_selection()
+
+    # -- focusing one connection among the highlighted ones -----------------
+    def port_edges(self, blk: BlockItem, cell):
+        """Highlighted edges attached to port row `cell` of `blk`."""
+        if cell is None:
+            return set()
+        return {
+            e
+            for e in self.edges
+            if e.is_hot
+            and (
+                (e.vsrc is blk and e.vsrc_cell == cell)
+                or (e.vdst is blk and e.vdst_cell == cell)
+            )
+        }
+
+    def set_focus(self, edges):
+        """Focus `edges` (clicking the same port / arrow again clears the focus)."""
+        edges = {e for e in edges if e.is_hot}
+        self.focus = set() if (not edges or edges == self.focus) else edges
+        self.refresh_highlight()
+        self.on_selection()
+
+    def clear_focus(self) -> bool:
+        if not self.focus:
+            return False
+        self.set_focus(set())
+        return True
 
     def refresh_highlight(self):
         sel = self.selection
         for b in self.iter_blocks():
             b.hot.clear()
-        neighbors = set()
+            b.focus_cells.clear()
+        neighbors, hot = set(), []
         for e in self.edges:
             if e.hidden:
                 continue
             out, inc = e.vsrc in sel, e.vdst in sel
             if out or inc:
-                kind = "both" if (out and inc) else "out" if out else "in"
-                e.set_style(kind)
-                col = QColor(T.kind_color[kind])
-                col.setAlpha(T.hot_alpha)
-                if e.vsrc_cell is not None:
-                    e.vsrc.hot[e.vsrc_cell] = col
-                if e.vdst_cell is not None:
-                    e.vdst.hot[e.vdst_cell] = col
+                hot.append((e, "both" if (out and inc) else "out" if out else "in"))
                 neighbors |= {e.vsrc, e.vdst}
             else:
                 e.set_style("dim" if (sel and self.dim_unrelated) else None)
+        self.focus &= {e for e, _ in hot}
+        focused = self.focus
+        focus_blocks = {b for e in focused for b in (e.vsrc, e.vdst)}
+        # un-focused first, so a port shared with a focused connection ends up bright
+        for e, kind in sorted(hot, key=lambda ek: ek[0] in focused):
+            faded = bool(focused) and e not in focused
+            e.set_style(kind, faded)
+            col = QColor(T.kind_color[kind])
+            col.setAlpha(T.fade_port_alpha if faded else T.hot_alpha)
+            for blk, cell in ((e.vsrc, e.vsrc_cell), (e.vdst, e.vdst_cell)):
+                if cell is None:
+                    continue
+                blk.hot[cell] = col
+                if not faded and focused:
+                    blk.focus_cells[cell] = QColor(T.kind_color[kind])
         for b in self.iter_blocks():
             if b in sel:
                 b.set_state("selected")
                 b.setOpacity(1.0)
             elif b in neighbors:
                 b.set_state("neighbor")
-                b.setOpacity(1.0)
+                b.setOpacity(1.0 if (not focused or b in focus_blocks) else T.fade_block)
             else:
                 b.set_state("normal")
                 b.setOpacity(T.dim_block if (sel and self.dim_unrelated) else 1.0)
@@ -1383,6 +1445,17 @@ class DiagramScene(QtWidgets.QGraphicsScene):
         n_out = {e for e in live if e.vsrc in sel and e.vdst not in sel}
         n_in = {e for e in live if e.vdst in sel and e.vsrc not in sel}
         head = next(iter(sel)).label if len(sel) == 1 else f"{len(sel)} blocks selected"
+        if self.focus:
+            if len(self.focus) == 1:
+                e = next(iter(self.focus))
+                a, b = e.vsrc.cell_text(e.vsrc_cell), e.vdst.cell_text(e.vdst_cell)
+                conn = (
+                    f"{e.vsrc.label}" + (f" [{a}]" if a else "")
+                    + f"  →  {e.vdst.label}" + (f" [{b}]" if b else "")
+                )
+            else:
+                conn = f"{len(self.focus)} connections on this port"
+            return f"{head}   ·   focused: {conn}   ·   click it again or Esc to show all"
         return (
             f"{head}   ·   {len(n_out)} outgoing (orange), {len(n_in)} incoming (blue)"
         )
@@ -1742,6 +1815,18 @@ class DiagramView(QtWidgets.QGraphicsView):
                 return it
         return None
 
+    def pick_edge(self, vpos: QPoint):
+        """Highlighted arrow (line or head) within a few pixels of `vpos`, or None."""
+        sc = self.scene()
+        if sc is None or not sc.selection:
+            return None
+        area = QRect(vpos - QPoint(3, 3), QtCore.QSize(7, 7))
+        for it in self.items(area):
+            e = it if isinstance(it, EdgeItem) else it.parentItem()
+            if isinstance(e, EdgeItem) and e.is_hot:
+                return e
+        return None
+
     ANIM_MS = 220  # duration of the jump to a searched / followed block (0 = instant)
 
     def stop_anim(self):
@@ -1824,6 +1909,26 @@ class DiagramView(QtWidgets.QGraphicsView):
         solo = bool(mods & Qt.KeyboardModifier.AltModifier)
         hit = self.pick(vpos)
         self._pending = None
+
+        # click a highlighted arrow, or a highlighted port row: focus that connection
+        plain = not (additive or solo)
+        edge = self.pick_edge(vpos) if plain else None
+        if edge is not None and (
+            hit is None or hit.kind != "block" or edge.zValue() > hit.zValue()
+        ):
+            sc.set_focus({edge})
+            return
+        if plain and hit is not None and hit.kind == "block":
+            sp = self.mapToScene(vpos)
+            cell = hit.cell_at(sp)
+            port = sc.port_edges(hit, cell) if cell in hit.hot else set()
+            if port and not (hit.is_collapsed and hit.toggle_rect().contains(sp)):
+                sc.set_focus(port)
+                if hit in sc.selection:  # still drag the selection from a port row
+                    self.mode, self._moved = "drag", False
+                    self._start, self._press_vpos = sp, vpos
+                    self._orig = {b: b.pos() for b in sc.selection}
+                return
 
         if hit is not None:  # fold / unfold buttons
             sp = self.mapToScene(vpos)
@@ -1942,6 +2047,13 @@ class DiagramView(QtWidgets.QGraphicsView):
             if hit.kind == "block" and hit.is_collapsed:
                 sc.expand_cluster(hit.cluster_item)
                 return
+        vpos = e.position().toPoint()
+        if self.pick_edge(vpos) is not None or (
+            hit is not None
+            and hit.kind == "block"
+            and hit.cell_at(self.mapToScene(vpos)) in hit.hot
+        ):
+            return  # the first click already (un)focused this connection
         self.mousePressEvent(e)
 
     def wheelEvent(self, e):
@@ -1967,7 +2079,8 @@ class DiagramView(QtWidgets.QGraphicsView):
     def keyPressEvent(self, e):
         ctrl = bool(e.modifiers() & Qt.KeyboardModifier.ControlModifier)
         if e.key() == Qt.Key.Key_Escape and self.scene():
-            self.scene().set_selection(set())
+            if not self.scene().clear_focus():  # first Esc: show all connections again
+                self.scene().set_selection(set())
         elif ctrl and e.key() == Qt.Key.Key_Up:
             self.zoom_step(self.KEY_ZOOM)
         elif ctrl and e.key() == Qt.Key.Key_Down:
@@ -2713,6 +2826,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "Controls",
             (
                 "<b>Click</b> a block – highlight it and all its arrows (orange out, blue in)<br>"
+                "<b>Click a highlighted port row or arrow</b> – focus that one connection (click again or Esc to show all)<br>"
                 "<b>Drag</b> a block – move it (arrows follow, diagram boxes resize)<br>"
                 "<b>Drag a diagram box border/title</b> – move that whole sub-diagram<br>"
                 "<b>[-] in a diagram's title bar</b> (or double-click the title) – fold it into one block<br>"

@@ -11,6 +11,7 @@ Large Drake diagrams quickly turn into a wall of boxes and wires. This tool make
 ## Features
 
 - **Click to trace**: selecting a block highlights all its connections (orange = outgoing, blue = incoming, green = between selected blocks). Connected port rows light up and everything unrelated is dimmed.
+- **Focus one connection**: with a block selected, click one of the highlighted port rows or arrows to focus just that connection. The other highlighted connections fade but stay visible. Click it again or press `Esc` to show all of them again.
 - **Drag blocks**: arrows follow, diagram boxes resize to fit. Dragging a diagram's title or border moves the whole sub-diagram.
 - **Fold / unfold sub-diagrams**: collapse a sub-diagram into a single block that lists its input and output ports. Arrows re-attach to the matching port rows.
 - **Groups**: group several blocks, move them as one, rename the group.
@@ -128,7 +129,9 @@ sim.Initialize()
 run_debug(sim, diagram, "system_diagram")   # name = stem of your SVG
 ```
 
-Useful options: `period` (simulated seconds between snapshots), `skip` (systems whose ports must not be evaluated, e.g. a camera), `end_time`.
+Useful options: `period` (simulated seconds between snapshots), `skip` (systems whose ports must not be evaluated, e.g. a camera), `end_time`, `light`.
+
+If evaluating every port makes the real-time rate dip, pass `light=True` (or call `light_snapshot()` in your own loop). It then only evaluates the `active_state` and `active_state_index` outputs of a [DrakeFsm](https://github.com/pnagels2004/DrakeFsm) state machine (and a behaviour tree's `tree_status`, `running_leaves`, `node_status_packed`), so the inspector only shows those ports.
 
 ### `drake_cursor.lua`: editor link
 

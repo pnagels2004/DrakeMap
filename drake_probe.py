@@ -16,6 +16,9 @@ sub-diagrams) and writes a summary to
 
     $XDG_CACHE_HOME/drake_diagram_viewer/<name>.values.json      (default: ~/.cache/drake_diagram_viewer/)
 
+With `light=True` only the state machine's `active_state` / `active_state_index` outputs (and a
+behaviour tree's compact status ports) are evaluated, which keeps the real-time rate steady.
+
 The viewer watches that file and lists the values of the selected block(s) in its inspector.
 The file is replaced atomically, so the viewer never reads a half-written snapshot.
 """
@@ -36,6 +39,17 @@ except ImportError:  # pragma: no cover
 
 MAX_VALUES = 16  # arrays longer than this are reduced to min / max / norm
 MAX_ITEMS = 6  # list-valued ports: how many items are summarised
+
+# light mode: only these output ports are evaluated (the rest of the diagram is left alone).
+# The state machine's active state and its index (DrakeFsm's ScxmlStateMachine), plus the
+# behaviour tree's compact status ports (DrakeFsm's BehaviorTreeSystem).
+LIGHT_PORTS = (
+    "active_state",
+    "active_state_index",
+    "tree_status",
+    "running_leaves",
+    "node_status_packed",
+)
 
 
 # =============================================================================
@@ -85,6 +99,8 @@ def _summarize(v, depth: int = 0) -> dict:
         return {"kind": "scalar", "value": float(v)}
     if isinstance(v, np.ndarray):
         return _array(v)
+    if isinstance(v, str):  # e.g. a state machine's active_state
+        return {"kind": "object", "type": "str", "info": v[:160]}
     tname = type(v).__name__
     try:
         from pydrake.math import RigidTransform, RollPitchYaw, RotationMatrix
@@ -203,6 +219,61 @@ def snapshot(diagram, context, skip=()) -> dict:
     }
 
 
+def light_snapshot(diagram, context, ports=LIGHT_PORTS) -> dict:
+    """Like snapshot(), but cheap: only the output ports named in `ports` are evaluated,
+    and only systems that have at least one of them are listed (e.g. the state machine's
+    active_state / active_state_index). Their other ports are listed as "skipped". Use it when a full snapshot makes the real-time rate dip.
+    """
+    ports = tuple(ports)
+    systems: dict = {}
+
+    def walk(diag, ctx, path):
+        for s in diag.GetSystems():
+            p = path + [s.get_name()]
+            if isinstance(s, Diagram):
+                try:
+                    walk(s, diag.GetSubsystemContext(s, ctx), p)
+                except Exception:
+                    pass
+                continue
+            names = [n for n in ports if s.HasOutputPort(n)]
+            if not names:
+                continue
+            try:
+                sub = diag.GetSubsystemContext(s, ctx)
+            except Exception:
+                continue
+            # every other port is listed by name only (not evaluated): the editor's Live view
+            # uses the port names to tell which state machine belongs to the open file
+            inputs = {
+                s.get_input_port(i).get_name(): {"kind": "skipped"}
+                for i in range(s.num_input_ports())
+            }
+            outputs = {
+                s.get_output_port(i).get_name(): {"kind": "skipped"}
+                for i in range(s.num_output_ports())
+            }
+            for n in names:
+                try:
+                    outputs[n] = _summarize(s.GetOutputPort(n).Eval(sub))
+                except Exception as exc:
+                    outputs[n] = {
+                        "kind": "error",
+                        "msg": (str(exc).strip().splitlines() or [type(exc).__name__])[0][:160],
+                    }
+            systems["/".join(p)] = {"type": type(s).__name__, "inputs": inputs, "outputs": outputs}
+
+    walk(diagram, context, [])
+    return {
+        "version": 1,
+        "light": True,
+        "diagram": diagram.get_name(),
+        "sim_time": float(context.get_time()),
+        "wall_time": time.time(),
+        "systems": systems,
+    }
+
+
 def _write(path: Path, data: dict):
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, default=str, separators=(",", ":")))
@@ -220,6 +291,7 @@ def run_debug(
     skip=(),
     end_time: float = float("inf"),
     verbose: bool = True,
+    light: bool = False,
 ):
     """Drop-in replacement for `simulator.AdvanceTo(np.inf)` that publishes port values.
 
@@ -229,6 +301,8 @@ def run_debug(
     period    : simulated seconds between two snapshots
     skip      : system names (or "sub_diagram/system" paths) whose ports must not be evaluated
     end_time  : stop at this simulation time (default: run until the sim terminates / Ctrl+C)
+    light     : only publish the state machine's state + index (see light_snapshot()); use it
+                when evaluating every port makes the real-time rate dip
     """
     path = values_path(name)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -236,13 +310,14 @@ def run_debug(
     extra = {"period": float(period)}
 
     def publish():
-        data = snapshot(diagram, ctx, skip)
+        data = light_snapshot(diagram, ctx) if light else snapshot(diagram, ctx, skip)
         data.update(extra)
         _write(path, data)
 
     if verbose:
         print(
-            f"[drake_probe] writing a snapshot every {period:g} s of sim time to {path}"
+            f"[drake_probe] writing a {'light ' if light else ''}snapshot every {period:g} s"
+            f" of sim time to {path}"
         )
     publish()
     t = ctx.get_time()
