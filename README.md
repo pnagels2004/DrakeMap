@@ -29,6 +29,10 @@ Large Drake diagrams quickly turn into a wall of boxes and wires. This tool make
 
 [![Selecting a block highlights its connections](https://github.com/pnagels2004/DrakeMap/raw/main/example/selection.png)](https://github.com/pnagels2004/DrakeMap/blob/main/example/selection.png)
 
+**Click a highlighted port or arrow to focus one connection.** Here the `velocity` integrator is selected and its arrow to `state_mux` was clicked. That connection stays bright and the ports at both ends are outlined. The other connections of the selection fade but stay visible. Clicking a port row focuses every connection on that port. Click it again or press `Esc` to show all connections again.
+
+[![Focusing a single connection of the selected block](https://github.com/pnagels2004/DrakeMap/raw/main/example/port_focus.png)](https://github.com/pnagels2004/DrakeMap/blob/main/example/port_focus.png)
+
 **Light mode** is available too (`Ctrl+Shift+D`).
 
 [![Drake Diagram Viewer in light mode](https://github.com/pnagels2004/DrakeMap/raw/main/example/light_diagram.png)](https://github.com/pnagels2004/DrakeMap/blob/main/example/light_diagram.png)
